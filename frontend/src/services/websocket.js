@@ -1,11 +1,17 @@
-export function conectarMercado() {
-  const base = (
-    import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
-  ).replace(/\/$/, "");
+export function criarConexaoWebSocket(token) {
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+  let wsUrl;
 
-  const url = new URL(`${base}/ws`, window.location.origin);
+  if (apiBase && apiBase.startsWith("http")) {
+    wsUrl = new URL(`${apiBase}/ws`);
+  } else {
+    wsUrl = new URL("/ws", window.location.origin);
+  }
 
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+  if (token) {
+    wsUrl.searchParams.set("token", token);
+  }
 
-  return new WebSocket(url);
+  return new WebSocket(wsUrl);
 }

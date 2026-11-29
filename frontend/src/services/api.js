@@ -1,18 +1,8 @@
 import { ativosMock, carteiraMock, investidorMock } from "./mockData.js";
 
-export const modoSimulado = import.meta.env.VITE_USE_MOCK !== "false";
+export const modoSimulado = import.meta.env.VITE_USE_MOCK === "true";
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "/api"
-).replace(/\/$/, "");
-
-const MOCK_TOKEN = "mock-token-lula-silva";
-
-let carteiraAtual = structuredClone(carteiraMock);
-let proximaOrdem = 1;
-
-const simularAtraso = () =>
-  new Promise((resolve) => setTimeout(resolve, 300));
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/$/, "");
 
 async function requisicao(path, { token, ...options } = {}) {
   let response;
@@ -28,15 +18,13 @@ async function requisicao(path, { token, ...options } = {}) {
       signal: AbortSignal.timeout(10000),
     });
   } catch {
-    if (path === "/ordens" && options.method === "POST") {
-      throw new Error(
-        "Não foi possível confirmar o envio. Confira no servidor se a ordem foi registrada antes de reenviar.",
-      );
-    }
-
-    throw new Error(
-      "Não foi possível acessar o servidor. Confira a conexão e tente novamente.",
+    const err = new Error(
+      path === "/ordens" && options.method === "POST"
+        ? "Falha de comunicação ao enviar ordem. Você pode reenviar com segurança (idempotência ativa)."
+        : "Não foi possível acessar o servidor. Confira a conexão e tente novamente.",
     );
+    err.isNetworkError = true;
+    throw err;
   }
 
   if (response.status === 204) {
@@ -47,7 +35,6 @@ async function requisicao(path, { token, ...options } = {}) {
 
   if (!response.ok) {
     const detalhe = data?.detail || data?.message;
-
     const mensagem = Array.isArray(detalhe)
       ? detalhe.map((item) => item.msg).join("; ")
       : detalhe;
@@ -57,7 +44,6 @@ async function requisicao(path, { token, ...options } = {}) {
         ? mensagem
         : `Requisição rejeitada (${response.status}).`,
     );
-
     erro.status = response.status;
     throw erro;
   }
@@ -69,150 +55,76 @@ async function requisicao(path, { token, ...options } = {}) {
   return data;
 }
 
-function validarToken(token) {
-  if (token !== MOCK_TOKEN) {
-    throw new Error("Entre novamente para continuar.");
-  }
-}
-
-export async function login(email, senha) {
-  if (!modoSimulado) {
-    const resposta = await requisicao("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, senha }),
-    });
-
+export async function register(nome, email, senha) {
+  if (modoSimulado) {
     return {
-      access_token: resposta.token_sessao,
-      investidor: resposta.investidor,
+      access_token: "mock-token",
+      investidor: { ...investidorMock, nome, email },
     };
   }
-
-  await simularAtraso();
-
-  if (email !== investidorMock.email || !senha) {
-    throw new Error("E-mail ou senha inválidos.");
-  }
-
-  carteiraAtual = structuredClone(carteiraMock);
-  proximaOrdem = 1;
-
+  const resposta = await requisicao("/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ nome, email, senha }),
+  });
   return {
-    access_token: MOCK_TOKEN,
-    token_type: "bearer",
-    investidor: investidorMock,
+    access_token: resposta.token_sessao,
+    expira_em: resposta.expira_em,
+    investidor: resposta.investidor,
   };
 }
 
-export async function getAtivos() {
-  if (!modoSimulado) {
-    const ativos = await requisicao("/ativos");
-
-    return ativos.map((ativo) => ({
-      codigo: ativo.codigo,
-      nome: ativo.nome_empresa,
-      preco: ativo.preco_inicial,
-    }));
+export async function login(email, senha) {
+  if (modoSimulado) {
+    return {
+      access_token: "mock-token",
+      investidor: investidorMock,
+    };
   }
+  const resposta = await requisicao("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, senha }),
+  });
+  return {
+    access_token: resposta.token_sessao,
+    expira_em: resposta.expira_em,
+    investidor: resposta.investidor,
+  };
+}
 
-  await simularAtraso();
-  return structuredClone(ativosMock);
+export async function logout(token) {
+  if (modoSimulado) return;
+  await requisicao("/auth/logout", {
+    method: "POST",
+    token,
+  });
+}
+
+export async function getMe(token) {
+  if (modoSimulado) return investidorMock;
+  return requisicao("/auth/me", { token });
+}
+
+export async function getAtivos() {
+  if (modoSimulado) return structuredClone(ativosMock);
+  return requisicao("/ativos");
 }
 
 export async function getCarteira(token) {
-  if (!modoSimulado) {
-    const carteira = await requisicao("/carteira", { token });
+  if (modoSimulado) return structuredClone(carteiraMock);
+  return requisicao("/carteira", { token });
+}
 
-    return {
-      saldo_disponivel: carteira.saldo_disponivel,
-      patrimonio: carteira.patrimonio_total,
-      posicoes: carteira.posicoes,
-    };
-  }
-
-  await simularAtraso();
-  validarToken(token);
-
-  return structuredClone(carteiraAtual);
+export async function getLivroOfertas(ativoCodigo = "") {
+  if (modoSimulado) return [];
+  const query = ativoCodigo ? `?ativo_codigo=${encodeURIComponent(ativoCodigo)}` : "";
+  return requisicao(`/livro-ofertas${query}`);
 }
 
 export async function enviarOrdem(
   token,
-  { ativo_codigo, tipo_operacao, quantidade, preco_limite },
+  { ativo_codigo, tipo_operacao, quantidade, preco_limite, client_order_id },
 ) {
-  if (modoSimulado) {
-    await simularAtraso();
-    validarToken(token);
-
-    if (!ativosMock.some((ativo) => ativo.codigo === ativo_codigo)) {
-      throw new Error("Ativo inválido.");
-    }
-
-    if (!["compra", "venda"].includes(tipo_operacao)) {
-      throw new Error("Operação inválida.");
-    }
-
-    if (!Number.isSafeInteger(quantidade) || quantidade <= 0) {
-      throw new Error("Informe uma quantidade inteira positiva.");
-    }
-
-    const precoCentavos = Math.round(preco_limite * 100);
-
-    if (
-      !Number.isFinite(preco_limite) ||
-      precoCentavos <= 0 ||
-      Math.abs(preco_limite * 100 - precoCentavos) > 0.000001
-    ) {
-      throw new Error(
-        "Informe um preço positivo com até duas casas decimais.",
-      );
-    }
-
-    const totalCentavos = quantidade * precoCentavos;
-
-    if (!Number.isSafeInteger(totalCentavos)) {
-      throw new Error("O valor da ordem é muito alto.");
-    }
-
-    if (tipo_operacao === "compra") {
-      const saldoCentavos = Math.round(
-        carteiraAtual.saldo_disponivel * 100,
-      );
-
-      if (totalCentavos > saldoCentavos) {
-        throw new Error("Saldo insuficiente.");
-      }
-
-      carteiraAtual.saldo_disponivel =
-        (saldoCentavos - totalCentavos) / 100;
-    } else {
-      const posicao = carteiraAtual.posicoes.find(
-        (item) => item.ativo_codigo === ativo_codigo,
-      );
-
-      const disponivel = posicao
-        ? posicao.quantidade - (posicao.quantidade_reservada || 0)
-        : 0;
-
-      if (quantidade > disponivel) {
-        throw new Error("Quantidade de ações disponíveis insuficiente.");
-      }
-
-      posicao.quantidade_reservada =
-        (posicao.quantidade_reservada || 0) + quantidade;
-    }
-
-    return {
-      id: proximaOrdem++,
-      ativo_codigo,
-      tipo_operacao,
-      quantidade,
-      preco_limite,
-      status: "registrada",
-    };
-  }
-
-  const resposta = await requisicao("/ordens", {
+  return requisicao("/ordens", {
     method: "POST",
     token,
     body: JSON.stringify({
@@ -220,36 +132,66 @@ export async function enviarOrdem(
       tipo_operacao: tipo_operacao.toUpperCase(),
       quantidade,
       preco_limite,
+      client_order_id: client_order_id || undefined,
     }),
   });
+}
 
-  return {
-    id: resposta.ordem_id,
-    ativo_codigo,
-    tipo_operacao,
-    quantidade,
-    preco_limite,
-    status: resposta.status,
-    mensagem: resposta.mensagem,
-    data_registro: resposta.data_registro,
-  };
+export async function cancelarOrdem(token, ordemId) {
+  return requisicao(`/ordens/${ordemId}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
+export async function getMinhasOrdens(token) {
+  if (modoSimulado) return [];
+  return requisicao("/ordens/minhas", { token });
 }
 
 export async function getOrdensAbertas() {
   if (modoSimulado) return [];
-
   return requisicao("/ordens/abertas");
 }
 
-export async function logout(token) {
-  if (modoSimulado) {
-    await simularAtraso();
-    validarToken(token);
-    return;
-  }
+export async function getRastreamentoOrdem(token, ordemId) {
+  return requisicao(`/ordens/${ordemId}/rastreamento`, { token });
+}
 
-  await requisicao("/auth/logout", {
+export async function getNegociacoes() {
+  if (modoSimulado) return [];
+  return requisicao("/negociacoes?limit=40");
+}
+
+export async function getMinhasNegociacoes(token) {
+  if (modoSimulado) return [];
+  return requisicao("/negociacoes/minhas?limit=40", { token });
+}
+
+export async function getRanking() {
+  if (modoSimulado) return [];
+  return requisicao("/ranking");
+}
+
+export async function getEventosEconomicos() {
+  if (modoSimulado) return [];
+  return requisicao("/eventos-economicos?limit=15");
+}
+
+export async function publicarEventoEconomico(token, payload) {
+  return requisicao("/eventos-economicos", {
     method: "POST",
     token,
+    body: JSON.stringify(payload),
   });
+}
+
+export async function getMetricas() {
+  if (modoSimulado) return null;
+  return requisicao("/metrics");
+}
+
+export async function getOnline() {
+  if (modoSimulado) return { conexoes_ativas: 1, investidores_online: 1, usuarios: [] };
+  return requisicao("/mercado/online");
 }
