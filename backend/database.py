@@ -1,26 +1,25 @@
-import os
-
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://postgres:postgrespassword@db:5432/bolsa_db",
-)
+from config import DATABASE_URL, DB_MAX_OVERFLOW, DB_POOL_SIZE
 
-if DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgresql://",
-        "postgresql+psycopg2://",
-        1,
-    )
-elif DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgres://",
-        "postgresql+psycopg2://",
-        1,
-    )
+_engine_kwargs: dict = {"pool_pre_ping": True}
+if DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+else:
+    _engine_kwargs["pool_size"] = DB_POOL_SIZE
+    _engine_kwargs["max_overflow"] = DB_MAX_OVERFLOW
+    _engine_kwargs["pool_timeout"] = 30
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+
+def get_db():
+    """Fornece uma sessão SQLAlchemy e garante seu fechamento após a requisição."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
